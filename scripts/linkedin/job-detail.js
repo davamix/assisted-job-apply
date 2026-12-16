@@ -7,6 +7,7 @@
 // band and applicant count from the job header, and open/closed/already-applied flags.
 const { chromium } = require('@playwright/test');
 const path = require('path');
+const { CLOSED_RE } = require('./closed-notice');
 
 function parseArgs(argv) {
   const a = { headed: false, captureExternal: false };
@@ -39,14 +40,14 @@ function parseArgs(argv) {
     process.exit(3);
   }
 
-  // The job header (apply control, "No longer accepting applications", salary band) renders
+  // The job header (apply control, closed notice, salary band) renders
   // after the description. A fixed 3 s wait read it too early and reported a closed posting as
   // open, so wait until the description heading AND an apply/closed/applied marker are on the page.
-  await page.waitForFunction(() => {
+  await page.waitForFunction((closedRe) => {
     const t = document.body.innerText || '';
     return /About the job|Sobre el empleo|Acerca del (empleo|puesto)|Descripción del empleo/i.test(t) &&
-      /Easy Apply|\bApply\b|Solicitar|No longer accepting|Ya no se aceptan|Application submitted|Solicitud enviada/i.test(t);
-  }, null, { timeout: 15000 }).catch(() => {});
+      (closedRe.test(t) || /Easy Apply|\bApply\b|Solicitar|Application submitted|Solicitud enviada/i.test(t));
+  }, CLOSED_RE, { timeout: 15000 }).catch(() => {});
   await page.waitForTimeout(800);
 
   // Expand truncated description. Buttons inside <main> only: links labelled "more" navigate
@@ -59,7 +60,7 @@ function parseArgs(argv) {
   }
   await page.waitForTimeout(400);
 
-  const data = await page.evaluate(() => {
+  const data = await page.evaluate((closedRe) => {
     const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
     const main = document.querySelector('main') || document.body;
     const bad = (el) => el.closest('aside, nav, header, footer');
@@ -124,7 +125,7 @@ function parseArgs(argv) {
 
     const already_applied = /Application submitted|Solicitud enviada/i.test(preDesc) ||
       (apply_label ? /^applied\b/i.test(apply_label) : false);
-    const closed = /No longer accepting applications|Ya no se aceptan solicitudes/i.test(preDesc);
+    const closed = closedRe.test(preDesc);
 
     let apply_type = 'unknown';
     if (closed) apply_type = 'closed';
@@ -143,7 +144,7 @@ function parseArgs(argv) {
     const salary_hint = description ? (description.match(salaryRe) || [null])[0] : null;
 
     return { description, apply_type, apply_label, apply_href, already_applied, closed, salary_hint, salary_band, applicants, header };
-  });
+  }, CLOSED_RE);
 
   // External destination: the link's own href when the control is an <a>; otherwise
   // (--captureExternal) click the button and read the page it opens (no submission).
