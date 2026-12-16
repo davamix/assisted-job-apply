@@ -45,7 +45,7 @@ everything.
 - ✅ **Apply** through the multi-step Easy Apply form — filling contact info, screening questions,
   compliance attestations, selecting the right resume, uploading a cover letter — then **stopping at
   the review page for your approval**.
-- 🏢 **External ATS portals** (BambooHR, Teamtailor, Bizneo, Workable, Workday, Greenhouse, Viterbit, Ashby, TalentClue, Connexys and Deel today) have
+- 🏢 **External ATS portals** (BambooHR, Teamtailor, Bizneo, Workable, Workday, Greenhouse, Viterbit, Ashby, TalentClue, Connexys, Deel and Lever today) have
   their own *apply adapters* that fill the company form and pause for you to review and submit — same
   never-auto-submit rule. See [Adapters](#adapters).
 
@@ -91,6 +91,7 @@ screenshot, and **stop before submit**.
 | **TalentClue** | apply | `npm run apply:talentclue -- --url <job-or-apply-url> --id <dbId>` |
 | **Connexys** | apply | `npm run apply:connexys -- --url <job-or-apply-url> --id <dbId>` |
 | **Deel** | apply | `npm run apply:deel -- --url <careers-or-apply-url> --id <dbId>` |
+| **Lever** | apply | `npm run apply:lever -- --url <job-or-apply-url> --id <dbId>` |
 | **Workday** | session (per tenant) · apply | `npm run login:workday -- --tenant <tenant-url>`, then `npm run apply:workday -- --url <job-url> --id <dbId>` |
 
 Worth knowing before you use one:
@@ -201,6 +202,7 @@ full per-site quirk list — read it before adding a portal.
 | `scripts/talentclue/apply.js` | Fill a TalentClue external form and pause for you to submit. |
 | `scripts/connexys/apply.js` | Fill a Connexys external form and pause for you to submit. |
 | `scripts/deel/apply.js` | Fill a Deel ("Hire with Deel") external form and pause for you to submit. |
+| `scripts/lever/apply.js` | Fill a Lever external form and pause for you to submit. |
 | `scripts/workday/login.js` · `verify.js` | Per-tenant Workday candidate session → `.auth/`. |
 | `scripts/workday/apply.js` | Walk Workday's 5-step wizard and stop at Review. |
 | `scripts/<site>/probe-fields.js` | Read-only recon of a form, to build its `answers.json`. |
@@ -386,7 +388,7 @@ Portal-agnostic schema so other job boards can be added later. Full schema + CLI
   accessible labels/roles and stable text anchors, but LinkedIn changes its UI often — if a
   selector breaks, the diagnostic pattern in `docs/ARCHITECTURE.md` shows how to inspect and fix it.
 - **External application sites** — [supported portals](#adapters) have an *apply adapter* under
-  `scripts/<site>/` (BambooHR, Teamtailor, Bizneo, Workable, Workday, Greenhouse, Viterbit, Ashby, TalentClue, Connexys, Deel). Anything else (Lever, …) is
+  `scripts/<site>/` (BambooHR, Teamtailor, Bizneo, Workable, Workday, Greenhouse, Viterbit, Ashby, TalentClue, Connexys, Deel, Lever). Anything else (Factorial, …) is
   logged for you to complete manually. Adapters fill the form and pause — you review and submit (never
   auto-submitted).
 - **"Verify you are human" fails at submit** — a Cloudflare Turnstile / reCAPTCHA (or similar) is rejecting
@@ -405,6 +407,11 @@ Portal-agnostic schema so other job boards can be added later. Full schema + CLI
 
 Newest first. Entry format: `### YYYY-MM-DD — Specific title`, followed by its PR link where there
 is one, then one bullet per notable change — not one per commit.
+
+### 2026-12-16 — Lever adapter; Ashby radio groups, dropdowns and phone
+
+- **Lever supported** — `scripts/lever/apply.js`, the twelfth ATS, for `jobs.lever.co` and `jobs.eu.lever.co`. Lever parses the uploaded document and writes what it finds into the form, so the adapter uploads first, waits for the parser, then sets every field from `answers.json` and clears any it has no value for. The location is a typeahead whose suggestions name the country by ISO alpha-3 code, hence the new `country_iso3` key. Optional consents and pronouns are left to you, and a question with no entry is listed at the gate with its choices.
+- **Ashby answers radio groups and fixed-list dropdowns**, and finds a phone question that has no standard id. Before this, the lookup for a radio question climbed out of the question's block and resolved to the form's first text input, Full Name. Lookups now stay inside the question. Required questions left blank are listed at the gate, and a résumé rendered under a custom file name is attached under that name.
 
 ### 2026-11-24 — Deel adapter
 
