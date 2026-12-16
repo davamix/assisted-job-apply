@@ -91,6 +91,11 @@ function CSS_escape(id) {
 
 // Locate a question's control by the wording of its label, then act on it. Ashby question
 // ids are per-posting UUIDs, so wording is the only stable key.
+//
+// The search never leaves the question's own block (`_fieldEntry_`). It used to climb from the
+// label until some ancestor held a text control, so a question with none (a radio group)
+// climbed to the whole form and resolved to its FIRST text input: Full Name. A radio group is
+// returned as its block; everything else as the control itself.
 async function findQuestion(frame, labelRe) {
   return frame.evaluateHandle((reSrc) => {
     const re = new RegExp(reSrc, 'i');
@@ -98,7 +103,14 @@ async function findQuestion(frame, labelRe) {
     const labels = Array.from(document.querySelectorAll('label, [class*="question-title"]'));
     for (const l of labels) {
       if (!re.test(norm(l.textContent))) continue;
-      // Climb until we reach a block that owns an actual control.
+      const entry = l.closest('[class*="_fieldEntry_"], .ashby-application-form-field-entry');
+      if (entry) {
+        const ctl = entry.querySelector('textarea, input[type=text], input[type=email], input[type=tel], ' +
+          'input[type=url], input[type=number], input[role=combobox], div[class*="yesno"], select, input[type=radio]');
+        if (!ctl) continue;
+        return ctl.type === 'radio' ? entry : ctl;
+      }
+      // No recognisable block: climb until we reach one that owns an actual control.
       let n = l;
       for (let i = 0; i < 6 && n; i++) {
         n = n.parentElement;
@@ -145,6 +157,74 @@ async function answerYesNo(frame, handle, wanted) {
   }, handle);
   return { ok: !!confirmed && confirmed.toLowerCase() === want.toLowerCase(), value: confirmed };
 }
+
+// What kind of control findQuestion returned: 'yesno' | 'radio' | 'select' | 'text'.
+const widgetOf = (handle) => handle.evaluate((el) => {
+  if (/yesno/.test(el.className || '')) return 'yesno';
+  if (el.getAttribute('role') === 'combobox') return 'select';
+  if (!/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && el.querySelector('input[type=radio]')) return 'radio';
+  return 'text';
+});
+
+// Real radio group ("Yes"/"No", "LinkedIn"/"Indeed"…). Unlike the Yes/No button pair it is NOT
+// a toggle: re-clicking the chosen option is harmless. The option must match the whole label.
+async function answerRadio(frame, entry, wanted) {
+  const id = await entry.evaluate((el, w) => {
+    const norm = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    const hit = Array.from(el.querySelectorAll('input[type=radio]')).find((r) => {
+      const l = r.id && el.querySelector(`label[for="${r.id}"]`);
+      return l && norm(l.textContent) === norm(w);
+    });
+    return hit ? hit.id : null;
+  }, String(wanted));
+  if (!id) return { ok: false, reason: 'option-not-found' };
+  await frame.locator(`label[for="${id}"]`).first().click({ timeout: 5000 }).catch(() => {});
+  const ok = await frame.locator(`[id="${id}"]`).first().isChecked().catch(() => false);
+  return { ok, value: ok ? String(wanted) : null };
+}
+
+// Autocomplete over a fixed list. Typed text alone is not an answer: an option must be clicked.
+async function answerSelect(frame, el, wanted) {
+  const want = String(wanted);
+  await el.click({ timeout: 5000 }).catch(() => {});
+  await el.fill(want).catch(() => {});
+  const exact = new RegExp(`^\\s*${want.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'i');
+  const option = frame.locator('[role=option]').filter({ hasText: exact }).first();
+  if (!(await option.waitFor({ state: 'visible', timeout: 4000 }).then(() => true, () => false))) {
+    await el.fill('').catch(() => {});
+    await frame.page().keyboard.press('Escape').catch(() => {});
+    return { ok: false, reason: 'option-not-found' };
+  }
+  await option.click({ timeout: 4000 }).catch(() => {});
+  await frame.page().waitForTimeout(300);
+  const value = await el.inputValue().catch(() => '');
+  return { ok: exact.test(value), value };
+}
+
+// Required questions that still have no answer, with their choices, so nothing is left for the
+// human to discover through a failed Submit.
+const unansweredRequired = (frame) => frame.evaluate(() => {
+  const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  const out = [];
+  document.querySelectorAll('[class*="question-title"][class*="_required_"]').forEach((l) => {
+    const entry = l.closest('[class*="_fieldEntry_"], .ashby-application-form-field-entry');
+    if (!entry || entry.querySelector('input[type=file]')) return; // the document slot reports itself
+    const text = entry.querySelector('textarea, input[type=text], input[type=email], input[type=tel], ' +
+      'input[type=url], input[type=number], input[role=combobox], select');
+    const radios = Array.from(entry.querySelectorAll('input[type=radio]'));
+    const boxes = Array.from(entry.querySelectorAll('input[type=checkbox]:not([tabindex="-1"])'));
+    const yesno = entry.querySelector('div[class*="yesno"]');
+    let answered, choices;
+    if (yesno) { answered = !!yesno.querySelector('button[class*="_active_"]'); choices = ['Yes', 'No']; }
+    else if (text) answered = !!text.value;
+    else if (radios.length) answered = radios.some((r) => r.checked);
+    else if (boxes.length) answered = boxes.some((b) => b.checked);
+    else return;
+    if (!text && radios.length) choices = radios.map((r) => norm((entry.querySelector(`label[for="${r.id}"]`) || {}).textContent));
+    if (!answered) out.push({ label: norm(l.textContent), choices });
+  });
+  return out;
+});
 
 (async () => {
   const a = parseArgs(process.argv);
@@ -200,9 +280,13 @@ async function answerYesNo(frame, handle, wanted) {
     else { emit('fill-skip', { field: key, reason: r.reason }); pending.push({ field: key, note: `enter ${key} by hand` }); }
   }
 
+  // Phone in international form (some tenants ask for the country code in the help text only).
+  const phone = answers.phone && !/^\+/.test(answers.phone)
+    ? `${answers.phone_country_code || ''}${String(answers.phone).replace(/\s+/g, '')}` : answers.phone;
+
   // Optional standard fields Ashby sometimes renders; fill only if present.
   for (const [id, value, key] of [
-    ['_systemfield_phone', answers.phone, 'phone'],
+    ['_systemfield_phone', phone, 'phone'],
     ['_systemfield_linkedin', (answers.links || {}).linkedin, 'linkedin'],
     ['_systemfield_github', (answers.links || {}).github, 'github'],
     ['_systemfield_website', (answers.links || {}).website, 'website'],
@@ -211,6 +295,16 @@ async function answerYesNo(frame, handle, wanted) {
     if (!(await frame.locator(`#${CSS_escape(id)}`).count())) continue;
     const r = await fillById(frame, id, value);
     if (r.ok) filled.push({ field: key, value: r.value });
+  }
+
+  // A tenant's own phone question has a UUID id, not _systemfield_phone: find it by its type.
+  if (phone && !filled.some((f) => f.field === 'phone')) {
+    const tel = frame.locator('input[type=tel]').first();
+    if (await tel.count()) {
+      await tel.fill(phone, { timeout: 4000 }).catch(() => {});
+      const got = await tel.inputValue().catch(() => '');
+      if (got) filled.push({ field: 'phone', value: got });
+    }
   }
 
   // 2) Résumé / CV upload — ADDRESS BY ID. The first input[type=file] on the page is the
@@ -230,7 +324,11 @@ async function answerYesNo(frame, handle, wanted) {
   let uploadedType = answers.resume_doc_type || 'cv';
   let needsResume = false;
   if (kind === 'resume') {
-    if (hasResume) { uploadPath = resumePdf; uploadedType = 'resume'; }
+    // answers.resume_upload keeps the recruiter-facing file name (Resume_First_Last-X.pdf).
+    const named = answers.resume_doc_type === 'resume' && answers.resume_upload &&
+      fs.existsSync(path.resolve(answers.resume_upload));
+    if (named) uploadPath = answers.resume_upload;
+    else if (hasResume) { uploadPath = resumePdf; uploadedType = 'resume'; }
     else { needsResume = true; uploadPath = ''; }
   }
   if ((await resumeInput.count()) && uploadPath) {
@@ -248,10 +346,11 @@ async function answerYesNo(frame, handle, wanted) {
     }
   }
 
-  // 3) Screening questions, matched by label wording. type: 'yesno' drives the button pair;
-  //    anything else is a text/textarea fill.
+  // 3) Screening questions, matched by label wording. The widget is detected from the page
+  //    (button pair, radio group, dropdown, text). `value: null` marks a question that is the
+  //    human's to answer; it is reported in step 5 with the entry's `verify` note.
   for (const q of (answers.screening || [])) {
-    if (!q.label_contains) continue;
+    if (!q.label_contains || q.value === null || q.value === undefined) continue;
     const re = new RegExp(q.label_contains, 'i');
     const handle = await findQuestion(frame, re);
     const el = handle.asElement();
@@ -262,18 +361,23 @@ async function answerYesNo(frame, handle, wanted) {
     }
     await el.scrollIntoViewIfNeeded().catch(() => {});
     let r;
-    if (q.type === 'yesno') {
+    const widget = await widgetOf(el);
+    if (widget === 'yesno') {
       r = await answerYesNo(frame, el, q.value);
+    } else if (widget === 'radio') {
+      r = await answerRadio(frame, el, q.value);
+    } else if (widget === 'select') {
+      r = await answerSelect(frame, el, q.value);
     } else {
       await el.fill(String(q.value), { timeout: 5000 }).catch(() => {});
       const got = await el.inputValue().catch(() => '');
       r = { ok: !!got, value: got };
     }
-    emit('screening', { label_contains: q.label_contains, type: q.type || 'text', ok: r.ok, reason: r.reason });
+    emit('screening', { label_contains: q.label_contains, type: widget, ok: r.ok, reason: r.reason });
     if (r.ok) {
       // The Yes/No pair is a toggle (see answerYesNo), so a reviewing human who clicks the
       // selected option to confirm it silently clears the answer. Say so explicitly.
-      const verify = q.type === 'yesno'
+      const verify = widget === 'yesno'
         ? (q.verify ? q.verify + ' ' : '') +
           `DO NOT CLICK "${r.value}" TO CONFIRM IT — this widget is a toggle and re-clicking the ` +
           'active option unsets it, which makes Submit fail with "Missing entry for required field". ' +
@@ -293,6 +397,13 @@ async function answerYesNo(frame, handle, wanted) {
       if (await c.isChecked().catch(() => false)) filled.push({ field: `consent[${i}]`, value: 'checked' });
       else pending.push({ field: `consent[${i}]`, note: 'tick the consent box by hand' });
     }
+  }
+
+  // 5) Whatever required question is still blank goes to the human, with its choices.
+  for (const u of await unansweredRequired(frame)) {
+    const q = (answers.screening || []).find((s) => s.label_contains && new RegExp(s.label_contains, 'i').test(u.label));
+    if (q && pending.some((x) => x.field === `screening:${q.label_contains}`)) continue;
+    pending.push({ field: u.label, choices: u.choices, note: (q && q.verify) || 'required, left for you' });
   }
 
   await page.waitForTimeout(600);

@@ -27,6 +27,7 @@
     "apply:talentclue": "node scripts/talentclue/apply.js",
     "apply:connexys": "node scripts/connexys/apply.js",
     "apply:deel": "node scripts/deel/apply.js",
+    "apply:lever": "node scripts/lever/apply.js",
     "login:workday": "node scripts/workday/login.js",
     "verify:workday": "node scripts/workday/verify.js",
     "apply:workday": "node scripts/workday/apply.js",

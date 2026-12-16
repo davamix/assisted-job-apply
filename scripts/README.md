@@ -3,7 +3,7 @@
 Automation scripts, organized as **site-agnostic common utilities** plus **one folder per
 job portal**. The tool started LinkedIn-only and now supports external ATS portals
 (BambooHR, Teamtailor, Bizneo, Workable, Workday, Greenhouse, Viterbit, Ashby, TalentClue,
-Connexys and Deel, with Lever likely to follow), so each portal is an *adapter* implementing only the
+Connexys, Deel and Lever), so each portal is an *adapter* implementing only the
 capabilities it supports.
 
 ## Layout
@@ -41,6 +41,8 @@ scripts/
     apply.js
   deel/                      # Deel ATS ("Hire with Deel") external-apply adapter (apply only)
     apply.js
+  lever/                     # Lever ATS external-apply adapter (apply only)
+    apply.js
   workday/                   # Workday external-apply adapter (session + apply)
     login.js  verify.js      # per-tenant candidate session -> .auth/workday-<tenant>-state.json
     session.js               # shared "is this session signed in?" probe
@@ -50,7 +52,7 @@ scripts/
 
 Run everything from the repo root (`f:\JobSearch`) so `output/`, `assets/`, `config/`,
 `.auth/` resolve. The npm aliases in `package.json` wrap the common invocations
-(`npm run login|verify|search|detail|apply|apply:bamboohr|apply:teamtailor|apply:bizneo|apply:workable|apply:greenhouse|apply:viterbit|apply:ashby|apply:talentclue|apply:connexys|apply:deel|apply:workday|pdf`).
+(`npm run login|verify|search|detail|apply|apply:bamboohr|apply:teamtailor|apply:bizneo|apply:workable|apply:greenhouse|apply:viterbit|apply:ashby|apply:talentclue|apply:connexys|apply:deel|apply:lever|apply:workday|pdf`).
 
 ## Capability matrix
 
@@ -67,6 +69,7 @@ Run everything from the repo root (`f:\JobSearch`) so `output/`, `assets/`, `con
 | talentclue | –                      | –      | –                   | ✓                         |
 | connexys   | –                      | –      | –                   | ✓                         |
 | deel       | –                      | –      | –                   | ✓                         |
+| lever      | –                      | –      | –                   | ✓                         |
 | workday    | ✓ (per tenant)         | –      | –                   | ✓                         |
 
 External ATS sites are reached via the "Apply on company website" link found during
@@ -406,6 +409,16 @@ A portal adapter should:
   - UUID ids frequently **start with a digit**, which is an invalid bare CSS selector
     (`#4095773f-…` throws). Use an attribute selector or escape it; the adapter matches by label
     wording and sidesteps this entirely.
+  - **Other widgets** (first seen on id 393): real **radio groups** (a `fieldset`; re-clicking is
+    harmless, unlike the Yes/No pair), and **fixed-list dropdowns** (`input[role=combobox]` with no
+    `type`; "Where are you located?" can be a list of regions, so the answer must be one of its
+    options). The widget is detected from the page. Lookups stay inside the question's own
+    `_fieldEntry_` block: climbing further resolved a radio question to the form's first text
+    input, Full Name.
+  - A tenant's **phone** question can have a UUID id, so it is also found by `input[type=tel]`, and
+    is filled with the country code.
+  - A screening entry with `value: null`, or a required question with no entry, is reported for the
+    human with its choices. SMS/WhatsApp contact consents are optional radios and are never touched.
 
 - **deel** — Deel's own ATS ("Hire with Deel"): a public, no-login Material UI form at
   `jobs.deel.com/<org>/job-details/<jobId>/application`, used by Deel for its own roles (org
@@ -440,6 +453,34 @@ A portal adapter should:
   - No captcha markers at first sight; the anti-detection flags are always-on and
     `--channel msedge` is available. `page.goto` must wait for `load`, not `networkidle`: the
     page never idles.
+
+- **lever** — a plain, public, no-login HTML form at `jobs.lever.co/<org>/<postingId>/apply`
+  (`jobs.eu.lever.co` for EU tenants). First seen on id 394. The public API
+  `https://api.eu.lever.co/v0/postings/<org>/<postingId>` (or `api.lever.co`) returns the posting
+  with `categories.commitment` ("Permanent Employment"), `workplaceType` and `salaryRange`, which
+  LinkedIn may not show.
+  - **The résumé upload parses the file and fills the form** (name, email, phone, company, links).
+    The document goes first; once `.resume-upload-success` or `-failure` shows, every field is
+    written from `answers.json`, and one the parser filled without a value there is cleared.
+  - The slot reads **"Resume/CV"**, a combined ask, so it gets the CV. The page upper-cases the
+    attached file name with CSS: read `textContent`, not `innerText`.
+  - **"Current location" is a typeahead**: only a clicked suggestion sets the hidden
+    `selectedLocation`. Suggestions end in an ISO alpha-3 code ("Barcelona, Cataluña, ESP"), so
+    set `country_iso3` next to `city`.
+  - **Employer questions are cards** (`cards[<uuid>][fieldN]`), matched by wording from
+    `answers.screening[]`. With `--dryRun` and no entries yet, `pending` lists them all with their
+    choices, so no separate probe script is needed.
+  - `consent[marketing]` (contact about future jobs) is optional and left to the human; only a
+    required consent is ticked. **Pronouns are never inferred.**
+  - The optional "Additional information" box (`comments`) is the cover-letter slot where a form
+    has one. The code handles it, along with selects and checkbox questions, but the only form
+    seen so far had none of them.
+  - **Submit runs an hCaptcha that Lever re-checks on its server**, and the driven browser can fail
+    it. On id 394, in headed Edge, the human solved the challenge and Lever still answered *"There
+    was an error verifying your application. Please try again."* Nothing is sent in that case:
+    finish in an everyday browser, with the values from `answers.json`. There the same form went
+    through without showing a captcha at all. A hidden `type=submit` button
+    means Enter in a text field could submit the form; the adapter never presses it.
 
 - **workday** — the only portal so far needing an **account**: sign in once with
   `workday/login.js` (per tenant — a Workday account with one employer does not work for
