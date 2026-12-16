@@ -16,6 +16,7 @@ const { chromium } = require('@playwright/test');
 const fs = require('fs');
 const path = require('path');
 const { classifyDocField } = require('../common/classify-doc-field.js');
+const { CLOSED_RE } = require('./closed-notice');
 
 function parseArgs(argv) {
   const a = { headless: false, timeoutMs: '900000' };
@@ -210,10 +211,14 @@ function enumerateInPage() {
   await page.waitForTimeout(2500);
 
   // Guard: already applied / closed.
-  const guard = await page.evaluate(() => {
+  const guard = await page.evaluate((closedRe) => {
     const t = document.querySelector('main')?.innerText || '';
-    return { alreadyApplied: /Application submitted|Solicitud enviada/i.test(t), closed: /No longer accepting applications|Ya no se aceptan/i.test(t) };
-  });
+    // The closed notice is in the job header, which can sit outside <main>: read the body up to
+    // the description heading, as job-detail.js does.
+    const body = document.body.innerText || '';
+    const hIdx = body.search(/About the job|Sobre el empleo|Acerca del (empleo|puesto)|Descripción del empleo/i);
+    return { alreadyApplied: /Application submitted|Solicitud enviada/i.test(t), closed: closedRe.test(hIdx > 0 ? body.slice(0, hIdx) : body) };
+  }, CLOSED_RE);
   if (guard.closed) { emit('closed'); writeState({ status: 'closed' }); await browser.close(); return; }
   if (guard.alreadyApplied) { emit('already_applied'); writeState({ status: 'already_applied' }); await browser.close(); return; }
 

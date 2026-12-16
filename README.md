@@ -192,6 +192,7 @@ full per-site quirk list — read it before adding a portal.
 | `scripts/linkedin/search.js` | Scrape one job search into JSON. |
 | `scripts/linkedin/job-detail.js` | Fetch one job's full detail for triage. |
 | `scripts/linkedin/easyapply.js` | Fill an Easy Apply form and pause for approval. |
+| `scripts/linkedin/closed-notice.js` | The wordings LinkedIn uses for a closed posting, shared by the two scripts above. |
 | `scripts/bamboohr/apply.js` | Fill a BambooHR external form and pause for you to submit. |
 | `scripts/teamtailor/apply.js` | Fill a Teamtailor external form and pause for you to submit. |
 | `scripts/bizneo/apply.js` | Fill a Bizneo external form and pause for you to submit. |
@@ -407,6 +408,11 @@ Portal-agnostic schema so other job boards can be added later. Full schema + CLI
 
 Newest first. Entry format: `### YYYY-MM-DD — Specific title`, followed by its PR link where there
 is one, then one bullet per notable change — not one per commit.
+
+### 2026-12-16 — LinkedIn: "Not currently accepting applications" counts as closed
+
+- **`job-detail.js` and `easyapply.js` recognise LinkedIn's second closed notice.** Both knew only "No longer accepting applications", so a posting marked "Not currently accepting applications" came back as `apply_type: "unknown"` and `closed: false`. The wordings now live in one place, `scripts/linkedin/closed-notice.js`.
+- **The Easy Apply guard looks for the notice in the job header only**, the text before the description, so a description that says "not currently accepting applications from agencies" does not stop an open job.
 
 ### 2026-12-16 — Lever adapter; Ashby radio groups, dropdowns and phone
 
